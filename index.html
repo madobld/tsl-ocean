@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TSL Ocean Warm-up</title>
+<meta name="claude:search" content="A live three.js WebGPU ocean playground: an FFT ocean computed with WebGPU compute shaders under a physically based sky, with subsurface glow, lingering foam and a distance-based level-of-detail mesh. Sliders change wind, wave height, crest sharpness, speed, foam, glow and sun elevation, with presets from Gulf noon to golden hour. The shader steps are explained with copyable TSL code. Similar to a real-time water simulation or ocean shader demo.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm studio test bench, technical but quiet
+   IDEA: a sea-trial instrument panel beside a live water tank
+   PICTURE: the running ocean simulation itself, full-bleed
+   COLOUR+TYPE: deep Gulf teal ground, sea-foam text, warm sand accent; Hanken Grotesk + JetBrains Mono for code
+   LAYOUT: modest title, big canvas left, slim control rail right; stacks under 900px */
+:root{color-scheme:dark;--bg:#061c27;--panel:#0b2a38;--line:#1b4558;--ink:#e6f3f2;--mute:#8fb3b8;--sand:#e8c58a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-weight:500;line-height:1.05;text-wrap:balance;margin:0}
+.band{padding:clamp(20px,3vw,44px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.head{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline;justify-content:space-between;padding-bottom:0}
+.head h1{font-size:clamp(28px,4vw,40px)}
+.head p{margin:0;color:var(--mute);max-width:60ch}
+</style>
+<header class="band head wrap">
+  <h1>FFT ocean, written in TSL</h1>
+  <p>65,000 waves per cascade, simulated every frame on the GPU, under a physically based sky. Drag to orbit, scroll to zoom.</p>
+</header>
+
+<style>
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
+.fig{position:relative;min-height:460px;height:min(72vh,680px);border-radius:14px;overflow:hidden;background:#0b2a38}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.badge{position:absolute;left:12px;top:12px;display:flex;gap:6px;flex-wrap:wrap;pointer-events:none}
+.badge span{background:#061c27cc;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:13px;color:var(--mute)}
+.badge b{color:var(--sand);font-weight:600}
+.msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--mute)}
+.rail{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:10px}
+.rail h2{font-size:17px;font-weight:600}
+.presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:4px}
+button{font:inherit;font-size:14px;color:var(--ink);background:#0f3546;border:1px solid var(--line);border-radius:10px;min-height:44px;padding:6px 8px;cursor:pointer}
+button:hover{border-color:var(--mute)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--sand);outline-offset:2px}
+button[aria-pressed=true]{background:var(--sand);color:#1d1406;border-color:var(--sand)}
+.ctl label{display:flex;justify-content:space-between;font-size:14px;color:var(--mute)}
+.ctl output{color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+input[type=range]{width:100%;height:28px;accent-color:var(--sand);margin:0}
+.row{display:flex;gap:8px;margin-top:4px}.row button{flex:1}
+@media(max-width:900px){.stage{grid-template-columns:minmax(0,1fr)}.fig{height:58vh;min-height:340px}}
+</style>
+<main class="band wrap" style="padding-top:20px">
+  <div class="stage">
+    <div class="fig" id="fig">
+      <div class="badge"><span>Renderer <b id="backend">starting…</b></span><span><b id="mode">–</b></span><span><b id="fps">–</b> fps</span></div>
+      <div class="msg" id="msg">Loading three.js…</div>
+    </div>
+    <aside class="rail" aria-label="Ocean controls">
+      <h2>Conditions</h2>
+      <div class="presets" id="presets"></div>
+      <div class="ctl"><label for="wind">Wind <output id="o-wind"></output></label><input id="wind" type="range" min="3" max="20" step="0.5" value="7"></div>
+      <div class="ctl"><label for="hs">Wave height <output id="o-hs"></output></label><input id="hs" type="range" min="0.1" max="4" step="0.05" value="0.8"></div>
+      <div class="ctl"><label for="chop">Crest sharpness <output id="o-chop"></output></label><input id="chop" type="range" min="0" max="1.5" step="0.01" value="0.9"></div>
+      <div class="ctl"><label for="speed">Speed <output id="o-speed"></output></label><input id="speed" type="range" min="0" max="2" step="0.01" value="1"></div>
+      <div class="ctl"><label for="foam">Foam <output id="o-foam"></output></label><input id="foam" type="range" min="0" max="1" step="0.01" value="0.45"></div>
+      <div class="ctl"><label for="sss">Subsurface glow <output id="o-sss"></output></label><input id="sss" type="range" min="0" max="2" step="0.01" value="1"></div>
+      <div class="ctl"><label for="sun">Sun elevation <output id="o-sun"></output></label><input id="sun" type="range" min="1" max="70" step="0.5" value="55"></div>
+      <div class="row"><button id="pause" aria-pressed="false">Pause</button><button id="reset">Reset view</button></div>
+    </aside>
+  </div>
+</main>
+
+<style>
+.how{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:clamp(20px,4vw,48px);align-items:start}
+.how h2{font-size:clamp(26px,3vw,32px);margin-bottom:14px}
+.how ol{margin:0;padding-left:1.2em;display:grid;gap:10px;max-width:60ch}
+.how li::marker{color:var(--sand)}
+.how code{font-family:"JetBrains Mono",monospace;font-size:.9em;color:var(--sand)}
+.code{position:relative;background:#03141c;border:1px solid var(--line);border-radius:14px}
+.code pre{margin:0;padding:18px;overflow-x:auto;font:13.5px/1.6 "JetBrains Mono",monospace;color:#cfe6e4}
+.code button{position:absolute;top:8px;right:8px;min-height:36px}
+.foot{color:var(--mute);font-size:14px;margin-top:18px}
+@media(max-width:900px){.how{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band wrap how">
+  <div>
+    <h2>How it works</h2>
+    <ol>
+      <li><b>An ocean spectrum, not hand-placed waves.</b> A Phillips wind spectrum seeds 65,536 random wave components per cascade on the CPU, once. Two cascades (287 m and 41 m tiles) cover long swell and short chop, and slow noise varies the swell so tiles don't repeat.</li>
+      <li><b>FFT in WebGPU compute.</b> Every frame a compute pass advances each component in time (<code>ω = √(g·k)</code>), then 16 Stockham butterfly passes run an inverse FFT on 4 packed signals: height, sideways displacement, slopes and their derivatives. Results are written to storage textures with <code>textureStore()</code>.</li>
+      <li><b>Sharp crests and lingering foam.</b> Sideways displacement pinches the crests. Where the surface folds (the Jacobian drops), foam is born, then fades slowly in a persistent buffer so it trails behind the waves.</li>
+      <li><b>Physical sky, glow and glint.</b> A Preetham <code>SkyMesh</code> is rendered into a cube map for reflections and horizon haze. Backlit crests glow with a subsurface term, and the sun's glint feeds <code>RenderPipeline</code> bloom.</li>
+      <li><b>Level of detail.</b> The water is one radial mesh that follows the camera: vertices are centimetres apart at your feet and tens of metres apart at the horizon. Normals and foam are sampled per pixel, so distant water stays detailed.</li>
+    </ol>
+  </div>
+  <div class="code">
+    <button id="copy">Copy</button>
+<pre id="snippet"><code>// One radix-2 Stockham FFT pass as a TSL compute kernel
+const stage = (Ns, vertical, src, dst) => Fn(() => {
+  const t = int(instanceIndex);
+  const line = t.div(N / 2), j = t.mod(N / 2);
+  const k = j.mod(Ns);
+  const a = float(k).mul(Math.PI / Ns);         // inverse twiddle
+  const tw = vec2(cos(a), sin(a));
+  const iD = j.div(Ns).mul(Ns * 2).add(k);      // Stockham autosort
+  const at = p => vertical ? p.mul(N).add(line) : line.mul(N).add(p);
+  const va = src.element(at(j)).toVar();
+  const vb = src.element(at(j.add(N / 2))).toVar();
+  const b1 = cmul(vb.xy, tw), b2 = cmul(vb.zw, tw);
+  dst.element(at(iD)).assign(vec4(va.xy.add(b1), va.zw.add(b2)));
+  dst.element(at(iD.add(Ns))).assign(vec4(va.xy.sub(b1), va.zw.sub(b2)));
+})().compute(N * N / 2);
+
+// 8 horizontal + 8 vertical passes, ping-ponging two buffers
+for (const vertical of [false, true])
+  for (let s = 0; s &lt; 8; s++)
+    passes.push(stage(1 &lt;&lt; s, vertical, buf[s % 2], buf[(s + 1) % 2]));
+renderer.compute([spectrum, ...passes, finalize]);</code></pre>
+  </div>
+</section>
+<p class="band wrap foot" style="padding-top:0">Runs the FFT simulation with WebGPU. Browsers without WebGPU fall back to WebGL 2 with a lighter 12-wave Gerstner ocean under the same sky and shading.</p>
+
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+  "three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+  "three/tsl":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { Fn, float, int, vec2, vec3, vec4, uniform, sin, cos, sqrt, varying, normalize, dot, pow, max, mix, reflect,
+  smoothstep, clamp, exp, length, select, cameraPosition, positionLocal, pass, texture, textureStore, cubeTexture,
+  instancedArray, instanceIndex, uvec2, mx_noise_vec3, mx_fractal_noise_float } from 'three/tsl';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
+
+const $ = id => document.getElementById(id);
+const fig = $('fig'), msg = $('msg');
+const TAU = Math.PI * 2;
+
+const PRESETS = {
+  'Gulf noon':   { deep:'#04364d', shallow:'#16a8a0', turbidity:2.2, rayleigh:2.2, mie:0.004, sun:55, wind:7,  hs:0.8 },
+  'Open ocean':  { deep:'#021628', shallow:'#0c5570', turbidity:2,   rayleigh:2.8, mie:0.005, sun:30, wind:14, hs:2.6 },
+  'Golden hour': { deep:'#06192a', shallow:'#1d6a70', turbidity:8,  rayleigh:2.6, mie:0.006, sun:4,  wind:9,  hs:1.2 }
+};
+
+// ---------- shared uniforms ----------
+const uTime = uniform(0), uDt = uniform(0.016), uScale = uniform(1), uChop = uniform(0.9), uFoamJ = uniform(0.82);
+const uExposure = uniform(0.3), uSSS = uniform(1), uHs = uniform(0.8), uOffset = uniform(new THREE.Vector2());
+const uSun = uniform(new THREE.Vector3(0, 1, 0)), uSunCol = uniform(new THREE.Color(1, 1, 1));
+const uDeep = uniform(new THREE.Color()), uShallow = uniform(new THREE.Color());
+const uAmp = uniform(0.3), uFreq = uniform(1), uSharp = uniform(0.6);   // Gerstner fallback
+let speed = 1, wind = 7, paused = matchMedia('(prefers-reduced-motion: reduce)').matches, skyDirty = true;
+
+// ---------- sky: one SkyMesh on screen, one rendered into a cube map for reflections ----------
+const skyMain = new SkyMesh(); skyMain.scale.setScalar(4000);
+const skyCube = new SkyMesh(); skyCube.scale.setScalar(1000); skyCube.showSunDisc.value = 0;
+const skyScene = new THREE.Scene(); skyScene.add(skyCube);
+const cubeRT = new THREE.CubeRenderTarget(256, { type: THREE.HalfFloatType });
+const cubeCam = new THREE.CubeCamera(1, 3000, cubeRT); skyScene.add(cubeCam);
+const env = dir => cubeTexture(cubeRT.texture, dir).rgb;
+
+// ---------- shared water shading ----------
+const LUMA = vec3(0.2126, 0.7152, 0.0722);
+function shade(n, world, height, foam) {
+  const v = normalize(cameraPosition.sub(world));
+  const dist = length(world.xz.sub(cameraPosition.xz));
+  const L = uSun;
+  const sunUp = smoothstep(-0.04, 0.35, L.y);
+  const sky = env(vec3(0, 1, 0));
+  const skyLum = dot(sky, LUMA);
+  const fres = float(0.02).add(pow(clamp(float(1).sub(dot(n, v)), 0, 1), 5).mul(0.98));
+  const r = reflect(v.negate(), n);
+  const refl = env(normalize(vec3(r.x, max(r.y, 0.01), r.z)));
+  // body colour, lit by sky + sun
+  const lit = sky.mul(0.6).add(uSunCol.mul(skyLum).mul(sunUp).mul(0.9));
+  const body = mix(uDeep, uShallow, 0.42).mul(lit);
+  // subsurface: light passing through thin, backlit crests
+  const back = pow(max(dot(L, v.negate()), 0), 4);
+  const thin = pow(clamp(float(0.5).sub(dot(L, n).mul(0.5)), 0, 1), 3);
+  const crest = max(height, 0);
+  const sss = uShallow.mul(uSunCol).mul(skyLum).mul(uSSS)
+    .mul(crest.mul(back.mul(thin).mul(5).add(0.45)).add(back.mul(0.15)));
+  let col = mix(body.add(sss), refl.mul(0.75), fres);
+  // sun glint
+  const glint = uSunCol.mul(pow(max(dot(r, L), 0), 3000)).mul(sunUp).mul(skyLum).mul(45).mul(exp(dist.mul(-0.002)));
+  col = col.add(glint.mul(float(1).sub(foam)));
+  // foam
+  const foamCol = sky.mul(0.75).add(uSunCol.mul(skyLum).mul(sunUp).mul(1.1));
+  col = mix(col, foamCol, foam);
+  // horizon haze from the same sky
+  const haze = env(normalize(vec3(v.x.negate(), 0.015, v.z.negate())));
+  return mix(col, haze, float(1).sub(exp(dist.mul(-0.0006))));
+}
+
+// ---------- LOD: one radial mesh, dense at the centre, follows the camera ----------
+function radialGeometry(S = 384, R = 230, r0 = 0.3, rMax = 4500) {
+  const g = Math.pow(rMax / r0, 1 / (R - 1));
+  const pos = new Float32Array((1 + S * R) * 3), idx = [];
+  for (let i = 0; i < R; i++) {
+    const r = r0 * Math.pow(g, i);
+    for (let j = 0; j < S; j++) {
+      const a = (j + (i % 2) * 0.5) / S * TAU, o = (1 + i * S + j) * 3;
+      pos[o] = r * Math.cos(a); pos[o + 2] = r * Math.sin(a);
+    }
+  }
+  for (let j = 0; j < S; j++) idx.push(0, 1 + (j + 1) % S, 1 + j);
+  for (let i = 0; i < R - 1; i++) for (let j = 0; j < S; j++) {
+    const a = 1 + i * S + j, b = 1 + i * S + (j + 1) % S, c = a + S, d = b + S;
+    idx.push(a, b, c, b, d, c);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  return geo;
+}
+
+// ---------- FFT ocean (WebGPU) ----------
+const N = 256, HALF = N / 2;
+const cmul = (a, b) => vec2(a.x.mul(b.x).sub(a.y.mul(b.y)), a.x.mul(b.y).add(a.y.mul(b.x)));
+const CASCADES = [{ L: 287, kMin: 0, kMax: 0.9 }, { L: 41.3, kMin: 0.9, kMax: Infinity, boost: 2.5 }];   // extra short chop reads better on screen
+let totalVar = 1;
+
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function phillips(kx, kz, k, V) {
+  const Lw = V * V / 9.81, wd = [Math.cos(0.35), Math.sin(0.35)];
+  const kd = (kx * wd[0] + kz * wd[1]) / k;
+  let p = Math.exp(-1 / ((k * Lw) ** 2)) / k ** 4 * kd * kd;
+  if (kd < 0) p *= 0.07;                         // little energy travelling against the wind
+  const l = Lw * 0.001;
+  return p * Math.exp(-k * k * l * l);
+}
+function fillSpectrum(c, V, seed) {
+  const rng = mulberry32(seed), H = new Float32Array(N * N * 2);
+  for (let m = 0; m < N; m++) for (let n = 0; n < N; n++) {
+    const kx = TAU * (n < HALF ? n : n - N) / c.L, kz = TAU * (m < HALF ? m : m - N) / c.L, k = Math.hypot(kx, kz);
+    const u1 = rng() || 1e-9, u2 = rng(), u3 = rng() || 1e-9, u4 = rng();
+    if (k === 0 || k < c.kMin || k >= c.kMax) continue;
+    const a = Math.sqrt(phillips(kx, kz, k, V) / 2) * (c.boost || 1), i = (m * N + n) * 2;
+    H[i] = Math.sqrt(-2 * Math.log(u1)) * Math.cos(TAU * u2) * a;
+    H[i + 1] = Math.sqrt(-2 * Math.log(u3)) * Math.cos(TAU * u4) * a;
+  }
+  const out = c.h0.value.array; let vs = 0;
+  for (let m = 0; m < N; m++) for (let n = 0; n < N; n++) {
+    const i = m * N + n, im = ((N - m) % N) * N + (N - n) % N;
+    out[i * 4] = H[i * 2]; out[i * 4 + 1] = H[i * 2 + 1];
+    out[i * 4 + 2] = H[im * 2]; out[i * 4 + 3] = -H[im * 2 + 1];
+    vs += H[i * 2] ** 2 + H[i * 2 + 1] ** 2;
+  }
+  c.h0.value.needsUpdate = true;
+  return vs * 2;                                  // h0(k) and conj(h0(-k)) both contribute
+}
+
+function buildCascade(c) {
+  c.h0 = instancedArray(new Float32Array(N * N * 4), 'vec4');
+  const bufs = [0, 1].map(() => ({ A: instancedArray(N * N, 'vec4'), B: instancedArray(N * N, 'vec4') }));
+  const foam = instancedArray(N * N, 'float');
+  const mk = () => { const t = new THREE.StorageTexture(N, N); t.type = THREE.HalfFloatType; t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; };
+  c.disp = mk(); c.slope = mk();
+  const L = c.L;
+
+  const spectrum = Fn(() => {
+    const id = int(instanceIndex), n = id.mod(N), m = id.div(N);
+    const kx = float(select(n.lessThan(HALF), n, n.sub(N))).mul(TAU / L);
+    const kz = float(select(m.lessThan(HALF), m, m.sub(N))).mul(TAU / L);
+    const k = max(sqrt(kx.mul(kx).add(kz.mul(kz))), 1e-6);
+    const w = sqrt(k.mul(9.81)).mul(uTime), co = cos(w), si = sin(w);
+    const q = c.h0.element(instanceIndex).toVar();
+    const hr = q.x.mul(co).sub(q.y.mul(si)).add(q.z.mul(co)).add(q.w.mul(si)).mul(uScale).toVar();
+    const hi = q.x.mul(si).add(q.y.mul(co)).add(q.w.mul(co)).sub(q.z.mul(si)).mul(uScale).toVar();
+    const ux = kx.div(k), uz = kz.div(k);
+    const dxr = ux.mul(hi), dxi = ux.mul(hr).negate();            // D = -i k/|k| h
+    const dzr = uz.mul(hi), dzi = uz.mul(hr).negate();
+    const sxr = kx.mul(hi).negate(), sxi = kx.mul(hr);            // slope = i k h
+    const szr = kz.mul(hi).negate(), szi = kz.mul(hr);
+    const fxx = kx.mul(ux), fzz = kz.mul(uz), fxz = kx.mul(uz);   // dD/dx terms
+    // pack two real-output signals per complex lane: X + iY
+    bufs[0].A.element(instanceIndex).assign(vec4(hr.sub(dxi), hi.add(dxr), dzr.sub(sxi), dzi.add(sxr)));
+    bufs[0].B.element(instanceIndex).assign(vec4(
+      szr.sub(hi.mul(fxx)), szi.add(hr.mul(fxx)),
+      hr.mul(fzz).sub(hi.mul(fxz)), hi.mul(fzz).add(hr.mul(fxz))));
+  })().compute(N * N);
+
+  const stage = (Ns, vertical, src, dst) => Fn(() => {
+    const t = int(instanceIndex), line = t.div(HALF), j = t.mod(HALF);
+    const kk = j.mod(Ns);
+    const ang = float(kk).mul(Math.PI / Ns);
+    const tw = vec2(cos(ang), sin(ang));
+    const iD = j.div(Ns).mul(Ns * 2).add(kk);
+    const at = p => vertical ? p.mul(N).add(line) : line.mul(N).add(p);
+    for (const key of ['A', 'B']) {
+      const va = src[key].element(at(j)).toVar(), vb = src[key].element(at(j.add(HALF))).toVar();
+      const b1 = cmul(vb.xy, tw).toVar(), b2 = cmul(vb.zw, tw).toVar();
+      dst[key].element(at(iD)).assign(vec4(va.xy.add(b1), va.zw.add(b2)));
+      dst[key].element(at(iD.add(Ns))).assign(vec4(va.xy.sub(b1), va.zw.sub(b2)));
+    }
+  })().compute(HALF * N);
+
+  const passes = [];
+  for (const vertical of [false, true]) for (let s = 0; s < 8; s++) passes.push(stage(1 << s, vertical, bufs[s % 2], bufs[(s + 1) % 2]));
+
+  const finalize = Fn(() => {
+    const id = int(instanceIndex), n = id.mod(N), m = id.div(N);
+    const a = bufs[0].A.element(instanceIndex).toVar(), b = bufs[0].B.element(instanceIndex).toVar();
+    const jxx = float(1).add(uChop.mul(b.y)), jzz = float(1).add(uChop.mul(b.z)), jxz = uChop.mul(b.w);
+    const J = jxx.mul(jzz).sub(jxz.mul(jxz));
+    const fresh = clamp(uFoamJ.sub(J).mul(5), 0, 1);
+    const f = max(foam.element(instanceIndex).mul(exp(uDt.mul(-0.8))), fresh).toVar();
+    foam.element(instanceIndex).assign(f);
+    textureStore(c.disp, uvec2(n, m), vec4(a.y.mul(uChop), a.x, a.z.mul(uChop), f)).toWriteOnly();
+    textureStore(c.slope, uvec2(n, m), vec4(a.w, b.x, J, 1)).toWriteOnly();
+  })().compute(N * N);
+
+  c.nodes = [spectrum, ...passes, finalize];
+  c.bufs = bufs;
+}
+
+function regenerate() {
+  totalVar = CASCADES.reduce((s, c, i) => s + fillSpectrum(c, wind, 1337 + i * 7919), 0);
+  setHeight();
+}
+function setHeight() {
+  uScale.value = uHs.value / (4 * Math.sqrt(totalVar));        // significant wave height ≈ 4·rms
+  uAmp.value = uHs.value * 0.32;
+}
+
+function fftWaterMaterial() {
+  const [c1, c2] = CASCADES;
+  const p = positionLocal.xz.add(uOffset);
+  const grp = clamp(float(0.85).add(mx_fractal_noise_float(vec3(p.mul(0.0032), uTime.mul(0.008)), 2).mul(0.6)), 0.4, 1.3);
+  const d1 = texture(c1.disp, p.div(c1.L)).level(0), d2 = texture(c2.disp, p.div(c2.L)).level(0);
+  const off = d1.xyz.mul(grp).add(d2.xyz.mul(1.5));
+  const vP = varying(p), vGrp = varying(grp);
+  const vWorld = varying(vec3(p.x.add(off.x), off.y, p.y.add(off.z)));
+
+  const dist = length(vWorld.xz.sub(cameraPosition.xz));
+  const fade = exp(dist.mul(-0.004));
+  const s1 = texture(c1.slope, vP.div(c1.L)), s2 = texture(c2.slope, vP.div(c2.L));
+  const rip = mx_noise_vec3(vec3(vP.mul(1.3), uTime.mul(0.6))).mul(0.05).mul(exp(dist.mul(-0.03)));
+  const sx = s1.x.mul(vGrp).add(s2.x.mul(fade).mul(1.7)).add(rip.x), sz = s1.y.mul(vGrp).add(s2.y.mul(fade).mul(1.7)).add(rip.z);
+  const n = normalize(vec3(sx.negate(), 1, sz.negate()));
+  const shred = mx_fractal_noise_float(vec3(vP.x.mul(1.1), vP.y.mul(2.2), uTime.mul(0.15)), 4).mul(0.5).add(0.5);
+  const foamRaw = texture(c1.disp, vP.div(c1.L)).w.mul(vGrp).add(texture(c2.disp, vP.div(c2.L)).w.mul(fade));
+  const foam = clamp(foamRaw, 0, 1).mul(smoothstep(0.42, 0.7, shred)).mul(0.85);
+  const height = vWorld.y.div(max(uHs, 0.1)).mul(2);
+
+  const m = new THREE.MeshBasicNodeMaterial();
+  m.positionNode = vec3(positionLocal.x.add(off.x), off.y, positionLocal.z.add(off.z));
+  m.colorNode = vec4(shade(n, vWorld, height, foam), 1);
+  return m;
+}
+
+// ---------- Gerstner fallback (WebGL 2) ----------
+const GW = 12, WAVES = Array.from({ length: GW }, (_, i) => {
+  const ang = 0.35 + Math.sin(i * 2.39996) * 1.15, k = 0.11 * Math.pow(1.37, i);
+  const a = Math.pow(k / 0.11, -0.85) * (0.75 + 0.5 * Math.abs(Math.sin(i * 7.13)));
+  return [Math.cos(ang), Math.sin(ang), k, a * 0.62, Math.sqrt(9.81 * k), (i * 4.71) % TAU];
+});
+function gerstnerWaterMaterial() {
+  const p = positionLocal.xz.add(uOffset);
+  const g = smoothstep(0, 0.1, uAmp);
+  let h = float(0), ox = float(0), oz = float(0), nx = float(0), nz = float(0), ny = float(0);
+  for (const [dX, dZ, k, a, w, ph] of WAVES) {
+    const kf = uFreq.mul(k), phase = p.x.mul(dX).add(p.y.mul(dZ)).mul(kf).add(uTime.mul(w)).add(ph);
+    const A = uAmp.mul(a), S = sin(phase), C = cos(phase), Q = uSharp.div(GW).mul(g);
+    h = h.add(A.mul(S));
+    const hor = Q.div(kf).mul(C); ox = ox.add(hor.mul(dX)); oz = oz.add(hor.mul(dZ));
+    const WA = kf.mul(A); nx = nx.add(WA.mul(C).mul(dX)); nz = nz.add(WA.mul(C).mul(dZ)); ny = ny.add(Q.mul(S));
+  }
+  const vN = varying(normalize(vec3(nx.negate(), float(1).sub(ny), nz.negate())));
+  const vWorld = varying(vec3(p.x.sub(ox), h, p.y.sub(oz)));
+  const vH = varying(h.div(max(uAmp, 0.001))), vPinch = varying(ny);
+  const shred = mx_fractal_noise_float(vec3(vWorld.x.mul(0.45), vWorld.z.mul(0.9), uTime.mul(0.12)), 3).mul(0.5).add(0.5);
+  const foamT = float(3.0).sub(uFoamJ.mul(1.9));
+  const foam = clamp(smoothstep(foamT, foamT.add(0.18), vH.add(shred.mul(0.35))).add(smoothstep(0.55, 0.85, vPinch).mul(uSharp)), 0, 1)
+    .mul(smoothstep(0.35, 0.65, shred)).mul(0.85);
+  const m = new THREE.MeshBasicNodeMaterial();
+  m.positionNode = vec3(positionLocal.x.sub(ox), h, positionLocal.z.sub(oz));
+  m.colorNode = vec4(shade(vN, vWorld, vH.mul(0.6), foam), 1);
+  return m;
+}
+
+// ---------- controls ----------
+function setSun(deg) {
+  const e = THREE.MathUtils.degToRad(deg), az = THREE.MathUtils.degToRad(-20);
+  uSun.value.set(Math.cos(e) * Math.sin(az), Math.sin(e), -Math.cos(e) * Math.cos(az)).normalize();
+  const t = THREE.MathUtils.smoothstep(deg, 0, 22);
+  uExposure.value = 0.11 + 0.2 * (1 - THREE.MathUtils.smoothstep(deg, 2, 30));
+  uSunCol.value.setRGB(1, 0.55 + 0.42 * t, 0.3 + 0.62 * t);
+  for (const s of [skyMain, skyCube]) s.sunPosition.value.copy(uSun.value);
+  skyDirty = true;
+  $('o-sun').textContent = `${(+deg).toFixed(1)}°`;
+}
+function applyPreset(name) {
+  const p = PRESETS[name];
+  uDeep.value.set(p.deep); uShallow.value.set(p.shallow);
+  for (const s of [skyMain, skyCube]) { s.turbidity.value = p.turbidity; s.rayleigh.value = p.rayleigh; s.mieCoefficient.value = p.mie; s.mieDirectionalG.value = 0.8; }
+  for (const [id, val] of [['sun', p.sun], ['wind', p.wind], ['hs', p.hs]]) { $(id).value = val; $(id).dispatchEvent(new Event('input')); }
+  for (const b of $('presets').children) b.setAttribute('aria-pressed', b.textContent === name);
+}
+$('presets').innerHTML = Object.keys(PRESETS).map(n => `<button type="button" aria-pressed="false">${n}</button>`).join('');
+$('presets').addEventListener('click', e => { if (e.target.tagName === 'BUTTON') applyPreset(e.target.textContent); });
+let fftReady = false;
+const bind = (id, fn, fmt) => { const el = $(id); const run = () => { fn(+el.value); $('o-' + id).textContent = fmt(+el.value); }; el.addEventListener('input', run); run(); };
+bind('wind', v => { wind = v; uFreq.value = THREE.MathUtils.clamp(8 / v, 0.5, 2.2); if (fftReady) regenerate(); }, v => `${v.toFixed(1)} m/s`);
+bind('hs', v => { uHs.value = v; setHeight(); }, v => `${v.toFixed(2)} m`);
+bind('chop', v => { uChop.value = v; uSharp.value = v / 1.5; }, v => `${Math.round(v / 1.5 * 100)}%`);
+bind('speed', v => speed = v, v => `${v.toFixed(2)}×`);
+bind('foam', v => uFoamJ.value = 0.55 + v * 0.6, v => `${Math.round(v * 100)}%`);
+bind('sss', v => uSSS.value = v, v => `${Math.round(v * 100)}%`);
+bind('sun', v => setSun(v), v => `${v.toFixed(1)}°`);
+const pauseBtn = $('pause');
+const syncPause = () => { pauseBtn.textContent = paused ? 'Play' : 'Pause'; pauseBtn.setAttribute('aria-pressed', paused); };
+pauseBtn.addEventListener('click', () => { paused = !paused; syncPause(); }); syncPause();
+$('copy').addEventListener('click', async e => {
+  try { await navigator.clipboard.writeText($('snippet').textContent); e.target.textContent = 'Copied'; }
+  catch { e.target.textContent = 'Select & copy'; }
+  setTimeout(() => e.target.textContent = 'Copy', 1600);
+});
+
+// ---------- scene ----------
+try {
+  const renderer = new THREE.WebGPURenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1;                             // exposure is applied before bloom instead
+  await renderer.init();
+  window.__renderer = renderer;
+  fig.prepend(renderer.domElement);
+  const gpu = !!renderer.backend.isWebGPUBackend;
+  $('backend').textContent = gpu ? 'WebGPU' : 'WebGL 2';
+  $('mode').textContent = gpu ? 'FFT ocean · 2 × 256²' : 'Gerstner fallback';
+
+  const scene = new THREE.Scene();
+  scene.add(skyMain);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 6000);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true; controls.minDistance = 4; controls.maxDistance = 120;
+  controls.maxPolarAngle = Math.PI / 2 - 0.03;
+  const home = () => { camera.position.set(0, 7, 26); controls.target.set(0, 0, 0); controls.update(); };
+  home(); $('reset').addEventListener('click', home);
+
+  if (gpu) { CASCADES.forEach(buildCascade); fftReady = true; regenerate(); }
+  applyPreset('Gulf noon');
+  const water = new THREE.Mesh(radialGeometry(), gpu ? fftWaterMaterial() : gerstnerWaterMaterial());
+  water.frustumCulled = false;
+  scene.add(water);
+
+  const pipeline = new THREE.RenderPipeline(renderer);
+  const scenePass = pass(scene, camera);
+  const exposed = scenePass.mul(uExposure).min(vec4(16));        // expose first, keep the sun disc finite
+  pipeline.outputNode = exposed.add(bloom(exposed, 0.22, 0.3, 1.1));
+
+  const resize = () => {
+    const w = fig.clientWidth, h = fig.clientHeight;
+    renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  };
+  const ro = new ResizeObserver(resize); ro.observe(fig); resize();
+  msg.remove();
+
+  const nodes = gpu ? CASCADES.flatMap(c => c.nodes) : [];
+  window.__ocean = { renderer, CASCADES, uTime, uScale, nodes, N, scene, camera, uExposure, cubeCam, skyScene };
+  const clock = new THREE.Timer();
+  let frames = 0, last = performance.now(), n = 0;
+  renderer.setAnimationLoop(() => {
+    clock.update();
+    const dt = Math.min(clock.getDelta(), 0.1);
+    if (!paused) uTime.value += dt * speed;
+    uDt.value = paused ? 0 : dt * speed;
+    controls.update();
+    water.position.set(camera.position.x, 0, camera.position.z);
+    uOffset.value.set(camera.position.x, camera.position.z);
+    skyMain.position.copy(camera.position);
+    if (skyDirty || ++n % 30 === 0) { cubeCam.update(renderer, skyScene); skyDirty = false; }
+    if (gpu) renderer.compute(nodes);
+    pipeline.render();
+    frames++;
+    const now = performance.now();
+    if (now - last > 500) { $('fps').textContent = Math.round(frames * 1000 / (now - last)); frames = 0; last = now; }
+  });
+} catch (err) {
+  console.error(err);
+  msg.textContent = 'This browser could not start WebGPU or WebGL 2. Try the latest Chrome, Edge or Safari.';
+  $('backend').textContent = 'unavailable';
+}
+</script>
+</body>
+</html>
